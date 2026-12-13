@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+ import { useState, useEffect, useCallback } from 'react';
 import LandingPage from './components/LandingPage';
 import CustomerDashboard from './components/CustomerDashboard';
 import ArtistDashboard from './components/ArtistDashboard';
