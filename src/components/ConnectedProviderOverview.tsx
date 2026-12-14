@@ -11,9 +11,9 @@ type Activity = {
   settled: { paidOutMinor: bigint } | null;
 };
 type OverviewApi<T extends BookingRow> = {
-  sandboxActivity: (signal: AbortSignal) => Promise<Activity>;
-  calendar: (accountId: string, from: string, to: string, signal: AbortSignal) => Promise<Page<T>>;
-  heldRequests: (signal: AbortSignal) => Promise<Page<T>>;
+  sandboxActivity?: (signal: AbortSignal) => Promise<Activity>;
+  calendarPage: (accountId: string, from: string, to: string, cursor: string | undefined, signal: AbortSignal) => Promise<Page<T>>;
+  page: (status: 'held', cursor: string | undefined, signal: AbortSignal) => Promise<Page<T>>;
 };
 type Resource<T> = { value: T | null; error: string };
 const dayMs = 86_400_000;
@@ -76,11 +76,13 @@ export default function ConnectedProviderOverview<T extends BookingRow>({ api, a
       }
     }
     void Promise.all([
-      load(api.sandboxActivity(signal), setReport, 'Activity totals are unavailable.'),
-      load(api.calendar(account.id, from, to, signal).then(page => ({
+      api.sandboxActivity
+        ? load(api.sandboxActivity(signal), setReport, 'Activity totals are unavailable.')
+        : Promise.resolve(),
+      load(api.calendarPage(account.id, from, to, undefined, signal).then(page => ({
         ...page, items: page.items.filter(ownRole).sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt)),
       })), setCalendar, 'The booking calendar is unavailable.'),
-      load(api.heldRequests(signal).then(page => ({
+      load(api.page('held', undefined, signal).then(page => ({
         ...page, items: page.items.filter(ownRole),
       })), setRequests, 'Booking requests are unavailable.'),
     ]).finally(() => { if (!signal.aborted) setLoading(false); });
@@ -106,9 +108,9 @@ export default function ConnectedProviderOverview<T extends BookingRow>({ api, a
       <button type="button" className="btn-ghost" onClick={refresh} disabled={loading}>Refresh overview</button>
     </div>
     <Panel title="Last 30 days">
-      {loading && !activity && <p role="status">Loading activity totals…</p>}
-      <Notice error>{report.error}</Notice>
-      {activity && <>
+      {api.sandboxActivity && loading && !activity && <p role="status">Loading activity totals…</p>}
+      <Notice error>{api.sandboxActivity ? report.error : 'Activity totals are unavailable.'}</Notice>
+      {api.sandboxActivity && activity && <>
         <p className="mg-muted">
           {periodLabel.format(new Date(activity.from + 'T00:00:00Z'))}–{periodLabel.format(new Date(Date.parse(activity.to) - dayMs))} UTC
           {hasBothRoles && ' · Artist and rental activity'}
