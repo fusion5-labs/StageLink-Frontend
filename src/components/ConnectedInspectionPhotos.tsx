@@ -1,17 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import { type makeInspectionPhotos, type InspectionPhoto } from '../lib/connectedInspectionPhotos';
+import { evidencePhotos, inspectionPhotos, type makeInspectionPhotos, type InspectionPhoto } from '../lib/connectedInspectionPhotos';
 import { Notice } from './DashboardUI';
 
 const message = (error: unknown) => error instanceof Error ? error.message : 'StageLink could not load the photo.';
 
 type PhotoApi = ReturnType<typeof makeInspectionPhotos>;
 
-export function InspectionPhotoPreview({ id, label, photos }: { id: string; label: string; photos: Pick<PhotoApi, 'image'> }) {
+export function InspectionPhotoPreview({ id, label, photos = inspectionPhotos }: {
+  id: string; label: string; photos?: Pick<PhotoApi, 'image'> | null;
+}) {
   const [requested, setRequested] = useState(0);
   const [src, setSrc] = useState('');
   const [error, setError] = useState('');
   useEffect(() => {
-    if (!requested) return;
+    if (!requested || !photos) return;
     const controller = new AbortController();
     let url = '';
     setError('');
@@ -27,6 +29,7 @@ export function InspectionPhotoPreview({ id, label, photos }: { id: string; labe
       if (url) URL.revokeObjectURL(url);
     };
   }, [id, photos, requested]);
+  if (!photos) return <Notice error>Private photos are unavailable.</Notice>;
   if (src) return <img src={src} alt={label} className="max-h-64 max-w-full rounded-lg object-contain" />;
   return <div>
     <Notice error>{error}</Notice>
@@ -35,9 +38,17 @@ export function InspectionPhotoPreview({ id, label, photos }: { id: string; labe
   </div>;
 }
 
-export default function ConnectedInspectionPhotos({ photos, selected, disabled, onChange, onUploading, disputeEvidence = false }: {
-  photos: PhotoApi; selected: string[]; disabled: boolean; onChange: (value: string[]) => void; onUploading: (value: boolean) => void; disputeEvidence?: boolean;
-}) {
+type PhotoPickerProps = {
+  selected: string[]; disabled: boolean; onChange: (value: string[]) => void;
+  onUploading: (value: boolean) => void; disputeEvidence?: boolean;
+};
+
+export default function ConnectedInspectionPhotos({ photos, ...props }: PhotoPickerProps & { photos?: PhotoApi }) {
+  const service = photos ?? (props.disputeEvidence ? evidencePhotos : inspectionPhotos);
+  return service ? <PhotoPicker photos={service} {...props} /> : <Notice error>Private photos are unavailable.</Notice>;
+}
+
+function PhotoPicker({ photos, selected, disabled, onChange, onUploading, disputeEvidence = false }: PhotoPickerProps & { photos: PhotoApi }) {
   const [rows, setRows] = useState<InspectionPhoto[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState('');
