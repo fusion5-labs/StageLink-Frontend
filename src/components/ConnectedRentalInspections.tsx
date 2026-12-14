@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useBackendAccount } from '../lib/BackendAccountContext';
+import { configuredSessionApi } from '../lib/apiSession';
+import { loadBookingPayments } from '../lib/connectedBookingPayments';
 import { isRentalApiError } from '../lib/rentalApi';
-import type { makeDepositClaims } from '../lib/connectedDepositClaims';
-import type { makeInspectionPhotos } from '../lib/connectedInspectionPhotos';
+import { makeDepositClaims } from '../lib/connectedDepositClaims';
+import { inspectionPhotos, type makeInspectionPhotos } from '../lib/connectedInspectionPhotos';
 import {
-  checklistPhase, conditions, inspectionStages, phaseLabels, type makeRentalInspections,
+  checklistPhase, conditions, inspectionStages, phaseLabels, makeRentalInspections,
   type Inspection, type InspectionAction, type InspectionReport,
 } from '../lib/connectedRentalInspections';
 import ConfirmDialog from './ConfirmDialog';
@@ -19,6 +22,13 @@ const errorMessage = (error: unknown) => isRentalApiError(error) ? error.message
 
 type InspectionApi = ReturnType<typeof makeRentalInspections>;
 type PhotoApi = ReturnType<typeof makeInspectionPhotos>;
+const inspectionApi = configuredSessionApi ? makeRentalInspections(configuredSessionApi.request) : null;
+const claimApi = configuredSessionApi ? makeDepositClaims(configuredSessionApi.request) : null;
+const readPaidDeposit: ReadPaidDeposit = async (bookingId, signal) => {
+  if (!loadBookingPayments) throw new Error('Booking payments are unavailable.');
+  const orders = await loadBookingPayments(bookingId, signal);
+  return orders.find(order => order.purpose === 'deposit' && order.status === 'paid')?.amountMinor ?? 0;
+};
 
 function Report({ report, inspection, photos }: { report: InspectionReport; inspection: Inspection; photos: PhotoApi }) {
   return <details className="sl-conversation-form">
@@ -120,10 +130,22 @@ function CustomerDecision({ busy, phase, onChange }: { busy: boolean; phase: 'di
   </fieldset>;
 }
 
-export default function ConnectedRentalInspections({ api, photos, claims, readPaidDeposit, booking, journey, provider, verified, onRefresh }: {
-  api: InspectionApi; photos: PhotoApi; claims: ReturnType<typeof makeDepositClaims>; readPaidDeposit: ReadPaidDeposit;
+type RentalInspectionProps = {
   booking: { id: string; endsAt: string }; journey: { cancelledAt: string | null; advancePaid: boolean };
-  provider: boolean; verified: boolean; onRefresh: () => void;
+  provider: boolean; onRefresh: () => void;
+};
+
+export default function ConnectedRentalInspections(props: RentalInspectionProps) {
+  const { account } = useBackendAccount();
+  if (!account || !inspectionApi || !inspectionPhotos || !claimApi) return null;
+  return <RentalInspections key={account.id + ':' + account.activeRole + ':' + props.booking.id}
+    api={inspectionApi} photos={inspectionPhotos} claims={claimApi} readPaidDeposit={readPaidDeposit}
+    verified={account.emailVerified} {...props} />;
+}
+
+function RentalInspections({ api, photos, claims, readPaidDeposit, booking, journey, provider, verified, onRefresh }: RentalInspectionProps & {
+  api: InspectionApi; photos: PhotoApi; claims: ReturnType<typeof makeDepositClaims>;
+  readPaidDeposit: ReadPaidDeposit; verified: boolean;
 }) {
   const [inspection, setInspection] = useState<Inspection | null | undefined>();
   const [accessories, setAccessories] = useState('');
