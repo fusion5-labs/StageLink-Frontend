@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createApiTransport } from '../src/lib/apiTransport.ts';
 import { makeRentalInspections } from '../src/lib/connectedRentalInspections.ts';
 import { makeInspectionPhotos } from '../src/lib/connectedInspectionPhotos.ts';
 
@@ -32,7 +33,7 @@ test('inspection drafts are restricted to the renter and submissions carry the s
   assert.equal(calls, 3);
 });
 
-test('image bytes use the private asset upload request', async () => {
+test('image bytes use the private authenticated upload path', async () => {
   const calls = [];
   const request = async (path, options) => {
     calls.push([path, options]);
@@ -44,7 +45,15 @@ test('image bytes use the private asset upload request', async () => {
   assert.match(calls[0][1].body.sha256, /^[a-f0-9]{64}$/);
   assert.deepEqual(calls[1], ['assets/' + photoId + '/content', { method: 'PUT', binary: await content.arrayBuffer(), signal }]);
   assert.equal(calls[2][0], 'assets/' + photoId + '/finalize');
-
+  const transport = createApiTransport('https://stagelink.example', async (url, options) => {
+    assert.equal(url.pathname, '/api/v1/assets/' + photoId + '/content');
+    assert.equal(options.headers.get('content-type'), 'application/octet-stream');
+    assert.equal(options.headers.get('x-csrf-token'), 'fixture-csrf');
+    assert.deepEqual(options.body, calls[1][1].binary);
+    return Response.json({ message: 'Saved' });
+  });
+  await transport.request(calls[1][0], { ...calls[1][1], csrfToken: 'fixture-csrf' });
+  await assert.rejects(transport.request('auth/login', calls[1][1]), /upload endpoint/);
 });
 
 test('photo downloads keep bearer capabilities on the matching private media route', async () => {
