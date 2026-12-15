@@ -146,9 +146,7 @@ export default function LandingPage({ onAuth, isDark, onThemeChange, isSplashLog
             preload="auto"
             poster="/dashboard-stage-fallback.svg"
             className="absolute top-0 left-0 w-full h-full object-cover opacity-60"
-            src="/Stage-Link-Background.mp4"
-            // 8042164-uhd_4096_2160_25fps.mp4    
-            //uhd_25fps.mp4        
+            src="/8042164-uhd_4096_2160_25fps.mp4"
             onPlaying={() => setIsHeroVideoPlaying(true)}
             onPause={() => setIsHeroVideoPlaying(false)}
             onError={event => {
