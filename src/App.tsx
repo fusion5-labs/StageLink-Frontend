@@ -1,6 +1,9 @@
 import AccountEmailSettings from './components/AccountEmailSettings';
+import ConnectedBookingRequest from './components/ConnectedBookingRequest';
 import { useBackendAccount } from './lib/BackendAccountContext';
 import type { AccountRole } from './lib/apiSession';
+import type { Enquiry } from './lib/connectedEnquiries';
+import type { CatalogItem } from './lib/connectedMarketplace';
 import type { NotificationDestination } from './lib/connectedNotifications';
 import type { PackageChoice } from './lib/gigPackages';
 import { useState, useEffect, useCallback, useRef } from 'react';
@@ -25,7 +28,7 @@ import ConfirmDialog from './components/ConfirmDialog';
 import { AppearanceProvider } from './lib/AppearanceContext';
 
 type Role = 'visitor' | 'customer' | 'artist' | 'renter' | 'admin';
-type View = 'main' | 'booking' | 'landing' | 'workspace';
+type View = 'main' | 'booking' | 'landing' | 'workspace' | 'customer-bookings';
 type AuthType = 'login' | 'register_customer' | 'register_artist' | 'register_renter';
 type ViewTransition = { finished: Promise<void> };
 type DocumentWithViewTransition = Document & {
@@ -92,11 +95,17 @@ export default function App() {
   const [adminTarget, setAdminTarget] = useState<{ id: string; key: number } | undefined>();
   const [supportTarget, setSupportTarget] = useState<{ id: string; accountId: string; role: AccountRole; key: number }>();
   const [bookingTab, setBookingTab] = useState<'chat' | 'checkout'>('chat');
-  const [workspace, setWorkspace] = useState<{ section: WorkspaceSection; id?: string; serviceId?: string; packageChoice?: PackageChoice; inquiryId?: string; key: number }>({ section: 'bookings', key: 0 });
+  const [workspace, setWorkspace] = useState<{ section: WorkspaceSection; id?: string; serviceId?: string; packageChoice?: PackageChoice; inquiryId?: string; enquiry?: Enquiry; key: number }>({ section: 'bookings', key: 0 });
+  const [publicBooking, setPublicBooking] = useState<CatalogItem | null>(null);
+  const publicBookingAttempts = useRef(new Map<string, string>());
   const openWorkspace = useCallback((section: WorkspaceSection = 'bookings', id?: string) => {
     setWorkspace(previous => ({ section, id, key: previous.key + 1 }));
     setView('workspace');
   }, []);
+  const openEnquiry = (enquiry: Enquiry) => requestDashboardNavigation(() => {
+    setWorkspace(previous => ({ section: 'chat', enquiry, key: previous.key + 1 }));
+    setView('workspace');
+  });
   useEffect(() => {
     const openThread = (event: Event) => {
       const id = (event as CustomEvent<string>).detail;
@@ -119,18 +128,17 @@ export default function App() {
   }, [openWorkspace, role]);
   useEffect(() => {
     const accountId = backend.account?.id;
-    if (!backend.connected || !accountId || role !== 'renter') return;
+    if (!backend.connected || !accountId || role === 'visitor' || role === 'admin') return;
     const openNotification = (event: Event) => {
       const detail = (event as CustomEvent<NotificationDestination & { accountId: string; role: AccountRole }>).detail;
       if (!detail || detail.accountId !== accountId || detail.role !== role ||
         typeof detail.id !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(detail.id)) return;
       if (detail.area === 'support') {
-        requestDashboardNavigation(() => {
-          setSupportTarget(previous => ({ id: detail.id, accountId, role, key: (previous?.key ?? 0) + 1 }));
-          setView('main');
-        });
+        if (role === 'artist') return;
+        setSupportTarget(previous => ({ id: detail.id, accountId, role, key: (previous?.key ?? 0) + 1 }));
+        setView('main');
       } else if (detail.area === 'booking' || detail.area === 'conversation') {
-        requestDashboardNavigation(() => openWorkspace(detail.area === 'booking' ? 'bookings' : 'chat', detail.id));
+        openWorkspace(detail.area === 'booking' ? 'bookings' : 'chat', detail.id);
       }
     };
     window.addEventListener('stagelink:open-connected-notification', openNotification);
@@ -156,6 +164,7 @@ export default function App() {
     pendingAuthFocus.current = authOpener.current;
     setAuthMode(null);
     setPendingMarket(null);
+    setPublicBooking(null);
   }
   useEffect(() => {
     if (authMode) return;
@@ -228,11 +237,21 @@ export default function App() {
   useEffect(() => {
     if (!backend.connected) return;
     setSession(value => value + 1); setView('main'); setAdminTarget(undefined); setSupportTarget(undefined); setCustomerPrompt(false); setShowEmailSettings(false);
+    publicBookingAttempts.current.clear();
     if (backend.account) setAuthMode(null);
-    else { setPendingMarket(null); }
+    else { setPendingMarket(null); setPublicBooking(null); }
   }, [backend.connected, backend.account?.id]);
   const control = (inline = false) => <RoleSwitcher currentRole={role} onSwitch={handleRoleSwitch} inline={inline} onSignIn={() => openAuth('login')} onEmailSettings={() => setShowEmailSettings(true)} />;
   const canSwitchCustomer = !backend.connected || backend.account?.roles.includes('customer');
+  const requestPublicBooking = (item: CatalogItem) => {
+    setPublicBooking(item);
+    if (!backend.account) openAuth('login');
+  };
+  const viewCustomerBookings = () => {
+    setPublicBooking(null);
+    setSupportTarget(undefined);
+    setView('customer-bookings');
+  };
 
   return (
     <AppearanceProvider isDark={isDark} onThemeChange={handleThemeChange}>
@@ -241,6 +260,18 @@ export default function App() {
       <MarketplaceBridge actor={role} pending={pendingMarket} onDone={marketDone} onBook={marketBook} onChat={marketChat} onNeedCustomer={intent => { setPendingMarket(intent); if (role === 'visitor') openAuth('login'); else setCustomerPrompt(true); }} />
       {customerPrompt && <ConfirmDialog title={backend.connected ? canSwitchCustomer ? 'Switch to your customer role?' : 'Customer access required' : 'Continue as the demo customer?'} confirm={canSwitchCustomer ? backend.connected ? 'Switch to customer' : 'Use customer demo' : 'Close'} onClose={() => { setCustomerPrompt(false); setPendingMarket(null); }} onConfirm={() => { setCustomerPrompt(false); if (canSwitchCustomer) handleRoleSwitch('customer'); else setPendingMarket(null); }}>{canSwitchCustomer ? 'Bookings and enquiries use your customer role.' : 'This account does not include customer access. Sign in with an account that has customer membership to book.'}</ConfirmDialog>}
       {backend.error && <div className="sl-account-error" role="alert"><span>{backend.error}</span><button type="button" onClick={backend.retry} disabled={backend.busy || backend.checking}>Try again</button><button type="button" aria-label="Dismiss account notice" onClick={backend.dismiss}>×</button></div>}
+      {publicBooking && backend.account && !authMode && (
+        role === 'customer' ? (
+          <ConnectedBookingRequest key={backend.account.id + ':' + publicBooking.targetId} item={publicBooking}
+            attempts={publicBookingAttempts.current} onClose={() => setPublicBooking(null)} onViewBookings={viewCustomerBookings} />
+        ) : (
+          <ConfirmDialog title={canSwitchCustomer ? 'Switch to your customer role?' : 'Customer access required'}
+            confirm={canSwitchCustomer ? 'Switch to customer' : 'Close'} onClose={() => setPublicBooking(null)}
+            onConfirm={() => { if (canSwitchCustomer) handleRoleSwitch('customer'); else setPublicBooking(null); }}>
+            {canSwitchCustomer ? 'Use your customer role to request this booking.' : 'Sign in with a customer account to request this booking.'}
+          </ConfirmDialog>
+        )
+      )}
       {showEmailSettings && backend.account && <AccountEmailSettings email={backend.account.email} onClose={() => setShowEmailSettings(false)} />}
       <LayoutGroup id="stagelink-brand">
         <AnimatePresence>
@@ -251,13 +282,14 @@ export default function App() {
           <div className={`theme-root min-h-screen transition-colors duration-500 ease-in-out ${view === 'booking' ? 'sl-chat-open' : ''}`} style={{ background: 'var(--color-bg)' }}>
             {/* Booking Chat accessible to customer/artist */}
             {view === 'workspace' && ['customer', 'artist', 'renter'].includes(role) ? (
-              <BookingWorkspace roleControl={control(true)} key={workspace.key} initialSection={workspace.section} initialBookingId={workspace.id} initialServiceId={workspace.serviceId} initialPackageChoice={workspace.packageChoice} initialInquiryId={workspace.inquiryId} onBack={() => setView('main')} onGoToLanding={() => setView('landing')} />
+              <BookingWorkspace roleControl={control(true)} key={workspace.key} initialSection={workspace.section} initialBookingId={workspace.id} initialServiceId={workspace.serviceId} initialPackageChoice={workspace.packageChoice} initialInquiryId={workspace.inquiryId} initialEnquiry={workspace.enquiry} onBack={() => setView('main')} onGoToLanding={() => setView('landing')} />
             ) : (role === 'customer' || role === 'artist') && view === 'booking' ? (
               <BookingChat initialTab={bookingTab} onBack={() => setView('main')} />
             ) : role === 'visitor' || view === 'landing' ? (
               <>
                 <LandingPage
                   onAuth={openAuth}
+                  onPublicBooking={backend.connected ? requestPublicBooking : undefined}
                   isDark={isDark}
                   onThemeChange={handleThemeChange}
                   isSplashLogoTransition={isSplashLogoTransition}
@@ -272,9 +304,9 @@ export default function App() {
                 )}
               </>
             ) : role === 'customer' ? (
-              <CustomerDashboard key={currentSupportTarget?.key ?? view} initialTab={currentSupportTarget ? 'support' : 'home'} initialSupportCaseId={currentSupportTarget?.id}
+              <CustomerDashboard key={currentSupportTarget?.key ?? view} initialTab={currentSupportTarget ? 'support' : view === 'customer-bookings' ? 'booking' : 'home'} initialSupportCaseId={currentSupportTarget?.id}
                 roleControl={control(true)} onOpenBooking={() => openWorkspace('bookings')} onOpenPayments={() => openWorkspace('payments')}
-                onOpenChat={() => openWorkspace('chat')} onGoToLanding={() => setView('landing')} />
+                onOpenChat={() => openWorkspace('chat')} onOpenEnquiry={openEnquiry} onGoToLanding={() => setView('landing')} />
             ) : role === 'artist' ? (
               <ArtistDashboard roleControl={control(true)} onOpenWorkspace={openWorkspace} onGoToLanding={() => setView('landing')} />
             ) : role === 'renter' ? (
