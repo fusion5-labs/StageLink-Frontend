@@ -112,9 +112,15 @@ export default function ConnectedNotificationCenter({ account }: { account: ApiA
     }
   }
 
+  function destinationFor(item: NotificationItem) {
+    if (account.activeRole === 'admin') return null;
+    const destination = notificationDestination(item);
+    return destination?.area === 'support' && account.activeRole === 'artist' ? null : destination;
+  }
+
   async function openItem(item: NotificationItem) {
     if (!currentAccount() || operation.current?.type === 'write') return;
-    const destination = notificationDestination(item);
+    const destination = destinationFor(item);
     if (item.readAt === null && !await write(async (api, signal) => { await api.markRead(item, signal); })) return;
     if (!currentAccount()) return;
     if (!destination) {
@@ -166,7 +172,7 @@ export default function ConnectedNotificationCenter({ account }: { account: ApiA
           const Icon = item.kind === 'support' || item.kind === 'quotation' ? MessageCircle : Ticket;
           const activate = () => void openItem(item);
           return <button type="button" disabled={writing} className={`pw-notification-item${item.readAt !== null ? ' is-read' : ''}`} key={item.id}
-            onClick={() => notificationDestination(item) ? requestDashboardNavigation(activate) : activate()}>
+            onClick={() => destinationFor(item) ? requestDashboardNavigation(activate) : activate()}>
             <Icon size={18} aria-hidden="true" /><span><strong>{notificationTitle(item)}</strong>
               <time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</time></span>
             {item.readAt !== null && <Check size={14} role="img" aria-label="Read" />}
