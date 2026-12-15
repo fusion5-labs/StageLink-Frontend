@@ -1,5 +1,8 @@
 import CalendarDayActions from './CalendarDayActions'
+import ConnectedBookingWorkspace from './ConnectedBookingWorkspace'
 import { isFullDayBlock } from '../lib/calendar'
+import { useBackendAccount } from '../lib/BackendAccountContext'
+import type { Enquiry } from '../lib/connectedEnquiries'
 import { useDashboard } from '../lib/DashboardContext'
 import { Notice, requestDashboardNavigation } from './DashboardUI'
 import '../calendar.css'
@@ -1008,7 +1011,32 @@ function PaymentDetails({
   )
 }
 
-export default function BookingWorkspace({
+type WorkspaceProps = {
+  initialSection?: WorkspaceSection
+  initialBookingId?: string
+  initialServiceId?: string
+  initialPackageChoice?: PackageChoice
+  initialInquiryId?: string
+  initialEnquiry?: Enquiry
+  roleControl?: ReactNode
+  onBack: () => void
+  onGoToLanding: () => void
+}
+
+export default function BookingWorkspace(props: WorkspaceProps) {
+  const { connected, account } = useBackendAccount()
+  if (!connected) return <DemoBookingWorkspace {...props} />
+  if (!account || account.activeRole === 'admin') return <Notice error>Sign in with a member account to open your bookings.</Notice>
+
+  const { initialBookingId, initialServiceId, initialInquiryId } = props
+  const demoBooking = initialBookingId && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(initialBookingId)
+  if (initialServiceId || initialInquiryId || demoBooking) return <DemoBookingWorkspace {...props} />
+
+  return <ConnectedBookingWorkspace {...props} key={account.id + ':' + account.activeRole}
+    account={account} role={account.activeRole} />
+}
+
+function DemoBookingWorkspace({
   initialSection = "bookings",
   initialBookingId,
   initialServiceId,
@@ -1017,16 +1045,7 @@ export default function BookingWorkspace({
   onBack,
   onGoToLanding,
   roleControl,
-}: {
-  initialSection?: WorkspaceSection
-  initialBookingId?: string
-  initialServiceId?: string
-  initialPackageChoice?: PackageChoice
-  initialInquiryId?: string
-  roleControl?: ReactNode
-  onBack: () => void
-  onGoToLanding: () => void
-}) {
+}: WorkspaceProps) {
   const { actor, state, dispatch, options, getBooking } = useBooking()
   const [section, setSection] = useState<WorkspaceSection>(initialSection)
   const [screen, setScreen] = useState<Screen>(() => initialServiceId ? { kind: "form", form: { ...blankForm(), ...initialPackageChoice, serviceId: initialServiceId, quantity: "1", end: packageSnapshot(serviceFor(initialServiceId, options.catalog), initialPackageChoice ?? {}) ? packageEnd("19:00", packageSnapshot(serviceFor(initialServiceId, options.catalog), initialPackageChoice ?? {})!.durationMinutes) : "22:00" } } : initialBookingId && initialSection !== "chat"
