@@ -1,5 +1,6 @@
 import { RentalApiError, apiObject, type ApiRequest } from './rentalApi.ts';
 import { inspectionError, inspectionId } from './connectedRentalInspections.ts';
+import { configuredSessionApi } from './apiSession.ts';
 
 const mimeTypes = ['image/jpeg', 'image/png', 'image/webp'];
 const states = ['pending', 'uploading', 'staged', 'uploaded', 'processing', 'ready', 'rejected'];
@@ -63,3 +64,8 @@ export function makeInspectionPhotos(request: Request, origin: string, download:
     },
   };
 }
+
+export const inspectionPhotos = configuredSessionApi
+  ? makeInspectionPhotos(configuredSessionApi.request, configuredSessionApi.origin) : null;
+export const evidencePhotos = configuredSessionApi
+  ? makeInspectionPhotos(configuredSessionApi.request, configuredSessionApi.origin, fetch, 'evidence') : null;
