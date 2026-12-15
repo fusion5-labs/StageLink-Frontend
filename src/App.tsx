@@ -1,6 +1,7 @@
 import AccountEmailSettings from './components/AccountEmailSettings';
 import { useBackendAccount } from './lib/BackendAccountContext';
 import type { AccountRole } from './lib/apiSession';
+import type { NotificationDestination } from './lib/connectedNotifications';
 import type { PackageChoice } from './lib/gigPackages';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
@@ -116,6 +117,25 @@ export default function App() {
     window.addEventListener('stagelink:open-update', openUpdate);
     return () => window.removeEventListener('stagelink:open-update', openUpdate);
   }, [openWorkspace, role]);
+  useEffect(() => {
+    const accountId = backend.account?.id;
+    if (!backend.connected || !accountId || role !== 'renter') return;
+    const openNotification = (event: Event) => {
+      const detail = (event as CustomEvent<NotificationDestination & { accountId: string; role: AccountRole }>).detail;
+      if (!detail || detail.accountId !== accountId || detail.role !== role ||
+        typeof detail.id !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(detail.id)) return;
+      if (detail.area === 'support') {
+        requestDashboardNavigation(() => {
+          setSupportTarget(previous => ({ id: detail.id, accountId, role, key: (previous?.key ?? 0) + 1 }));
+          setView('main');
+        });
+      } else if (detail.area === 'booking' || detail.area === 'conversation') {
+        requestDashboardNavigation(() => openWorkspace(detail.area === 'booking' ? 'bookings' : 'chat', detail.id));
+      }
+    };
+    window.addEventListener('stagelink:open-connected-notification', openNotification);
+    return () => window.removeEventListener('stagelink:open-connected-notification', openNotification);
+  }, [backend.account?.id, backend.connected, openWorkspace, role]);
   const currentSupportTarget = supportTarget?.accountId === backend.account?.id && supportTarget?.role === role ? supportTarget : undefined;
   const [pendingMarket, setPendingMarket] = useState<MarketIntent | null>(null);
   const [customerPrompt, setCustomerPrompt] = useState(false);
@@ -258,7 +278,8 @@ export default function App() {
             ) : role === 'artist' ? (
               <ArtistDashboard roleControl={control(true)} onOpenWorkspace={openWorkspace} onGoToLanding={() => setView('landing')} />
             ) : role === 'renter' ? (
-              <RenterDashboard roleControl={control(true)} onOpenWorkspace={openWorkspace} onGoToLanding={() => setView('landing')} />
+              <RenterDashboard key={currentSupportTarget?.key} initialSupportCaseId={currentSupportTarget?.id}
+                roleControl={control(true)} onOpenWorkspace={openWorkspace} onGoToLanding={() => setView('landing')} />
             ) : (
               <AdminDashboard paymentTarget={adminTarget} roleControl={control(true)} onGoToLanding={() => setView('landing')} />
             )}
