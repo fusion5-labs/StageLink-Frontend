@@ -1,20 +1,17 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Landmark } from 'lucide-react';
-import { isRentalApiError } from '../lib/rentalApi';
-import type { PayoutDestination, PayoutDestinationInput } from '../lib/payoutDestination';
+import { configuredSessionApi } from '../lib/apiSession';
+import { ApiError } from '../lib/apiTransport';
+import type { PayoutDestination } from '../lib/payoutDestination';
 import ConfirmDialog from './ConfirmDialog';
 import { DashboardIntro } from './DashboardShell';
 import { Badge, Notice, Panel, requestDashboardNavigation, useDraftGuard } from './DashboardUI';
 
 const labels = { pending: 'Awaiting review', approved: 'Destination approved', rejected: 'Changes requested' };
-const publicError = (issue: unknown) => isRentalApiError(issue) ? issue.message : 'The payout destination request could not be completed. Try again.';
+const publicError = (issue: unknown) => issue instanceof ApiError ? issue.message : 'The payout destination request could not be completed. Try again.';
 
-type PayoutDestinationApi = {
-  payoutDestination: (signal: AbortSignal) => Promise<PayoutDestination | null>;
-  savePayoutDestination: (input: PayoutDestinationInput, signal: AbortSignal) => Promise<PayoutDestination | null>;
-};
-
-export default function ConnectedPayoutDestination({ api, emailVerified }: { api: PayoutDestinationApi; emailVerified: boolean }) {
+export default function ConnectedPayoutDestination({ emailVerified }: { emailVerified: boolean }) {
+  const api = configuredSessionApi;
   const [current, setCurrent] = useState<PayoutDestination | null>(null);
   const [loading, setLoading] = useState(true);
   const [loaded, setLoaded] = useState(false);
@@ -26,7 +23,7 @@ export default function ConnectedPayoutDestination({ api, emailVerified }: { api
   const [notice, setNotice] = useState('');
   const formRef = useRef<HTMLFormElement>(null);
   const request = useRef<AbortController | null>(null);
-  const guard = useDraftGuard(dirty);
+  const guard = useDraftGuard(dirty, 'Your changes have not been submitted. Return to finish them, or discard these details before leaving.');
 
   const apply = useCallback((destination: PayoutDestination | null) => {
     setCurrent(destination);
@@ -36,7 +33,7 @@ export default function ConnectedPayoutDestination({ api, emailVerified }: { api
   }, []);
 
   const reload = useCallback(async () => {
-    if (request.current) return;
+    if (!api || request.current) return;
     const controller = new AbortController();
     request.current = controller;
     setLoading(true);
@@ -76,7 +73,7 @@ export default function ConnectedPayoutDestination({ api, emailVerified }: { api
   }
 
   async function submit() {
-    if (!formRef.current || request.current || !emailVerified || !confirmLastFour) return;
+    if (!api || !formRef.current || request.current || !emailVerified || !confirmLastFour) return;
     const data = new FormData(formRef.current);
     const value = (key: string) => String(data.get(key) ?? '');
     const input = { revision: current?.revision ?? 0, holder: value('holder').trim(),
@@ -104,6 +101,7 @@ export default function ConnectedPayoutDestination({ api, emailVerified }: { api
     }
   }
 
+  if (!api) return <Notice error>Payout destination access is unavailable.</Notice>;
   return <div className="mg-page" aria-busy={loading || saving}>
     <DashboardIntro eyebrow="PAYOUT DESTINATION" title="Manage your" emphasis="payout account." description="Submit your bank destination for administrator review." />
     <Notice error>{error}</Notice>
