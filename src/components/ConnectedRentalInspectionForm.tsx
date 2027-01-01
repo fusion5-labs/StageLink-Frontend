@@ -1,13 +1,11 @@
 import { useState, type FormEvent } from 'react';
 import { conditions, phaseLabels, type Condition, type Inspection, type InspectionEvidence, type InspectionPhase } from '../lib/connectedRentalInspections';
-import type { makeInspectionPhotos } from '../lib/connectedInspectionPhotos';
 import ConnectedInspectionPhotos from './ConnectedInspectionPhotos';
 import { Notice } from './DashboardUI';
 
 type Observation = { checked: boolean; condition: Condition; notes: string };
 
-export default function ConnectedRentalInspectionForm({ inspection, phase, busy, photos, onSave }: {
-  photos: ReturnType<typeof makeInspectionPhotos>;
+export default function ConnectedRentalInspectionForm({ inspection, phase, busy, onSave }: {
   inspection: Inspection; phase: InspectionPhase; busy: boolean;
   onSave: (evidence: InspectionEvidence, complete: boolean) => void;
 }) {
@@ -67,7 +65,7 @@ export default function ConnectedRentalInspectionForm({ inspection, phase, busy,
         </label>)}
       </fieldset>}
       <label className="mg-field">Inspection notes<textarea rows={3} maxLength={2000} value={notes} onChange={event => setNotes(event.target.value)} /></label>
-      <ConnectedInspectionPhotos photos={photos} selected={photoIds} disabled={busy} onChange={setPhotoIds} onUploading={setUploading} />
+      <ConnectedInspectionPhotos selected={photoIds} disabled={busy} onChange={setPhotoIds} onUploading={setUploading} />
       <label className="flex items-baseline gap-2"><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
         I confirm the recorded condition and included items.
       </label>
