@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { ApiError } from '../src/lib/apiTransport.ts';
 import { checkoutReturnOrder, makeBookingPayments, makePaymentOrderOptions, makeSandboxCheckout } from '../src/lib/connectedBookingPayments.ts';
 
 const bookingId = 'c48a77bc-4796-4aa6-89f6-fae842048406';
@@ -73,11 +74,51 @@ test('sandbox checkout uses the payment order endpoint and routes only to a Stri
     return stripeSession;
   });
   assert.deepEqual(await stripe.start(order, gateway, undefined, origin, signal), { gateway, url: stripeSession.url });
+  const hostedUrl = stripeSession.url.replace('/c/pay/', '/g/pay/');
+  const hostedCheckout = makeSandboxCheckout(async () => ({ ...stripeSession, url: hostedUrl }));
+  assert.deepEqual(await hostedCheckout.start(order, gateway, undefined, origin, signal), { gateway, url: hostedUrl });
   for (const url of [stripeSession.url.replace('cs_test_', 'cs_live_'),
+    hostedUrl.replace('cs_test_', 'cs_live_'),
+    hostedUrl.replace('/g/pay/', '/other/pay/'),
     stripeSession.url.replace('checkout.stripe.com', 'checkout.stripe.com.example.test'),
     stripeSession.url.replace('https://', 'https://demo@')]) {
     const checkout = makeSandboxCheckout(async () => ({ ...stripeSession, url }));
     await assert.rejects(checkout.start(order, gateway, undefined, origin, signal), { code: 'INVALID_API_RESPONSE' });
+  }
+});
+
+test('Stripe currency checkout sends the exact displayed charge, including a locked foreign currency on resume', async () => {
+  const order = launchOrder('stripe');
+  const lockedCharge = { currency: 'SGD', amountMinor: 12_345 };
+  const quote = { options: [lockedCharge], rateUpdatedAt: checkedAt };
+  const checkout = makeSandboxCheckout(async (path, request) => {
+    if (path.endsWith('/stripe-currency-options')) {
+      assert.equal(path, 'payment-orders/' + order.id + '/stripe-currency-options');
+      assert.deepEqual(request, { signal });
+      return quote;
+    }
+    assert.deepEqual(request, { method: 'POST', body: lockedCharge, signal });
+    return stripeSession;
+  });
+  const result = await checkout.stripeCurrencies(order, signal);
+  assert.deepEqual(result, quote);
+  await checkout.start(order, 'stripe', undefined, origin, signal, result.options[0]);
+});
+
+test('Stripe currency checkout uses legacy LKR only when the endpoint returns 404', async () => {
+  const order = launchOrder('stripe');
+  const checkout = makeSandboxCheckout(async () => { throw new ApiError(404, 'NOT_FOUND', 'Missing endpoint'); });
+  assert.equal(await checkout.stripeCurrencies(order, signal), null);
+  const unavailable = makeSandboxCheckout(async () => { throw new ApiError(503, 'UNAVAILABLE', 'Try again'); });
+  await assert.rejects(unavailable.stripeCurrencies(order, signal), { status: 503 });
+  for (const options of [
+    [{ currency: 'LKR', amountMinor: 1 }],
+    [{ currency: 'EUR', amountMinor: 100 }],
+    [{ currency: 'USD', amountMinor: 0 }],
+    [{ currency: 'SGD', amountMinor: 123 }, { currency: 'SGD', amountMinor: 456 }],
+  ]) {
+    const malformed = makeSandboxCheckout(async () => ({ options, rateUpdatedAt: checkedAt }));
+    await assert.rejects(malformed.stripeCurrencies(order, signal), { code: 'INVALID_API_RESPONSE' });
   }
 });
 
@@ -159,4 +200,21 @@ test('payment preparation refuses unrelated, nonpositive and duplicate options',
   }
   const options = makePaymentOrderOptions(async () => deposit);
   await assert.rejects(options.create(bookingId, 'advance', signal), { code: 'INVALID_API_RESPONSE' });
+});
+
+test('embedded checkout accepts only a Stripe test client secret and sends the reviewed amount', async () => {
+  const order = launchOrder('stripe');
+  const amount = { currency: 'LKR', amountMinor: order.amountMinor };
+  const clientSecret = 'cs_test_fixture_secret_example';
+  const checkout = makeSandboxCheckout(async (path, request) => {
+    assert.equal(path, 'payment-orders/' + order.id + '/sessions/stripe');
+    assert.deepEqual(request, { method: 'POST', body: { ...amount, embedded: true }, signal });
+    return { clientSecret, expiresAt };
+  });
+  assert.deepEqual(await checkout.startEmbeddedStripe(order, signal, amount), { clientSecret });
+
+  for (const response of [stripeSession, { clientSecret: clientSecret.replace('cs_test_', 'cs_live_'), expiresAt }]) {
+    await assert.rejects(makeSandboxCheckout(async () => response).startEmbeddedStripe(order, signal, amount),
+      { code: 'INVALID_API_RESPONSE' });
+  }
 });
