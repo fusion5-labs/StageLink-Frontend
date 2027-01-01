@@ -1,22 +1,24 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Plus } from 'lucide-react';
-import { isRentalApiError } from '../lib/rentalApi';
-import type { makeInventoryUnits } from '../lib/connectedInventoryUnits';
+import { useBackendAccount } from '../lib/BackendAccountContext';
+import { ApiError } from '../lib/apiTransport';
+import { parseQuotePrice } from '../lib/connectedBookingConversation';
 import {
-  type makeConnectedRentals, rentalCategories, rentalKinds, rentalStatuses, type RentalDeposit, type RentalDetails,
+  connectedRentals, rentalCategories, rentalKinds, rentalStatuses, type RentalDeposit, type RentalDetails,
   type RentalKind, type RentalListing, type RentalSpecs,
 } from '../lib/connectedRentals';
 import { equipmentErrors, specFields } from '../lib/equipmentSpecs';
 import ConfirmDialog from './ConfirmDialog';
 import ConnectedEquipmentReference from './ConnectedEquipmentReference';
 import ConnectedInventoryUnits from './ConnectedInventoryUnits';
+import ListingPhotosPicker from './ListingPhotosPicker';
 import { BackButton, Badge, Empty, Notice, Panel, requestDashboardNavigation, useDraftGuard } from './DashboardUI';
 
 const currency = new Intl.NumberFormat('en-LK', { style: 'currency', currency: 'LKR', currencyDisplay: 'code' });
 const money = (minor: number) => currency.format(minor / 100);
 const decimal = (minor: number | null | undefined) => minor == null ? '' : (minor / 100).toFixed(2);
-const failure = (issue: unknown) => isRentalApiError(issue) && issue.status > 0
-  ? issue.message : issue instanceof Error && !(isRentalApiError(issue)) ? issue.message : 'StageLink could not complete this request. Refresh to check the saved listing.';
+const failure = (issue: unknown) => issue instanceof ApiError && issue.status > 0
+  ? issue.message : issue instanceof Error && !(issue instanceof ApiError) ? issue.message : 'StageLink could not complete this request. Refresh to check the saved listing.';
 type Form = Pick<RentalDetails, 'title' | 'description' | 'category' | 'specs'> & {
   daily: string; hourly: string; weekly: string; stock: string; guests: string;
   bundle: Record<string, string>;
@@ -37,15 +39,8 @@ function policyFields(policy?: RentalDeposit): PolicyForm {
   return { mode: policy.mode, value: decimal(policy.mode === 'fixed' ? policy.amountMinor : policy.basisPoints), terms: policy.terms };
 }
 
-function parseRentalAmount(value: string) {
-  const match = /^(\d{1,8})(?:\.(\d{1,2}))?$/.exec(value.trim());
-  if (!match) return null;
-  const minor = Number(match[1]) * 100 + Number((match[2] ?? '').padEnd(2, '0'));
-  return minor <= 2_147_483_647 ? minor : null;
-}
-
 function positiveMinor(value: string) {
-  const minor = parseRentalAmount(value);
+  const minor = parseQuotePrice(value);
   if (minor === null || minor <= 0) throw Error('Enter a positive LKR rate with up to two decimal places.');
   return minor;
 }
@@ -76,7 +71,7 @@ function listingDetails(kind: RentalKind, form: Form): RentalDetails {
 
 function policyValue(form: PolicyForm): RentalDeposit {
   if (form.mode === 'none') return { mode: 'none', currency: 'LKR' };
-  const value = parseRentalAmount(form.value);
+  const value = parseQuotePrice(form.value);
   const terms = form.terms.trim();
   if (terms.length < 20 || terms.length > 1000) throw Error('Enter refundable deposit terms between 20 and 1,000 characters.');
   if (form.mode === 'fixed' && value) return { mode: 'fixed', currency: 'LKR', amountMinor: value, terms };
@@ -86,18 +81,16 @@ function policyValue(form: PolicyForm): RentalDeposit {
   throw Error(form.mode === 'percentage' ? 'Enter a deposit from 0.01% to 100%.' : 'Enter a positive LKR deposit with up to two decimal places.');
 }
 
-type ListingApi = ReturnType<typeof makeConnectedRentals>;
-type InventoryApi = ReturnType<typeof makeInventoryUnits>;
-
-function RentalEditor({ api, units, initial, inventory, verified, onChange, onClose }: {
-  api: ListingApi; units: InventoryApi;
+function RentalEditor({ initial, inventory, verified, onChange, onClose }: {
   initial: RentalListing | null; inventory: RentalListing[]; verified: boolean;
   onChange: (listing: RentalListing) => void; onClose: () => void;
 }) {
   const [manageUnits, setManageUnits] = useState(false);
+  const api = connectedRentals;
   const [record, setRecord] = useState(initial);
   const [kind, setKind] = useState<RentalKind>(initial?.kind ?? 'equipment');
   const [form, setForm] = useState(() => fields(initial));
+  const [photoItemIds, setPhotoItemIds] = useState(initial?.photoItemIds ?? []);
   const [deposit, setDeposit] = useState(() => policyFields(initial?.depositPolicy));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -105,10 +98,11 @@ function RentalEditor({ api, units, initial, inventory, verified, onChange, onCl
   const [confirmArchive, setConfirmArchive] = useState(false);
   const active = useRef<AbortController | null>(null);
   const referenceId = useId();
-  const detailsDirty = JSON.stringify(form) !== JSON.stringify(fields(record)) || (!record && kind !== 'equipment');
+  const photosChanged = photoItemIds.join(',') !== (record?.photoItemIds ?? []).join(',');
+  const detailsDirty = JSON.stringify(form) !== JSON.stringify(fields(record)) || photosChanged || (!record && kind !== 'equipment');
   const policyDirty = JSON.stringify(deposit) !== JSON.stringify(policyFields(record?.depositPolicy));
   const dirty = detailsDirty || policyDirty;
-  const guard = useDraftGuard(dirty);
+  const guard = useDraftGuard(dirty, 'Your latest edits are unsaved. Return to save them or discard them to leave the listing.');
   useEffect(() => () => active.current?.abort(), []);
 
   function change<K extends keyof Form>(key: K, value: Form[K]) {
@@ -138,18 +132,20 @@ function RentalEditor({ api, units, initial, inventory, verified, onChange, onCl
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!api) return;
     let value: RentalDetails;
-    try { value = listingDetails(kind, form); }
+    try { value = { ...listingDetails(kind, form), ...(photosChanged ? { photoItemIds } : {}) }; }
     catch (issue) { setError(failure(issue)); return; }
     void write(signal => record ? api.save(record, value, signal) : api.create(kind, value, signal), result => {
       setForm(fields(result));
+      setPhotoItemIds(result.photoItemIds);
       setNotice(record ? 'Listing draft updated.' : 'Listing draft saved.');
     });
   }
 
   function saveDeposit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!record) return;
+    if (!api || !record) return;
     let value: RentalDeposit;
     try { value = policyValue(deposit); }
     catch (issue) { setError(failure(issue)); return; }
@@ -160,7 +156,7 @@ function RentalEditor({ api, units, initial, inventory, verified, onChange, onCl
   }
 
   function transition(action: 'publish' | 'pause' | 'archive') {
-    if (!record || dirty) return;
+    if (!api || !record || dirty) return;
     setConfirmArchive(false);
     void write(signal => api.transition(record, action, signal), () => {
       if (action === 'archive') onClose();
@@ -204,7 +200,7 @@ function RentalEditor({ api, units, initial, inventory, verified, onChange, onCl
           {kind === 'equipment' && <>
             <label className="mg-field">Stock quantity<input type="number" value={form.stock} min={0} max={100_000} required
               onChange={event => change('stock', event.target.value)} /></label>
-            <ConnectedEquipmentReference service={api} key={referenceId} title={form.title} specs={form.specs} verified={verified} disabled={busy}
+            <ConnectedEquipmentReference key={referenceId} title={form.title} specs={form.specs} verified={verified} disabled={busy}
               onApply={updated => change('specs', updated)} />
             <fieldset className="sl-conversation-form"><legend>Specifications and inclusions</legend>
               {specFields.map(([key, label]) => <label className="mg-field" key={key}>{label}
@@ -231,6 +227,7 @@ function RentalEditor({ api, units, initial, inventory, verified, onChange, onCl
               <button type="button" className="btn-ghost" onClick={() => setBundle(id, null)}>Remove unavailable item</button>
             </div>)}
           </fieldset>}
+          <ListingPhotosPicker ids={photoItemIds} kind="renter" onChange={ids => { setPhotoItemIds(ids); setError(''); }} />
           <button className="btn-primary justify-self-start" type="submit" disabled={Boolean(record && !detailsDirty)}>{record ? 'Save draft changes' : 'Save listing draft'}</button>
         </fieldset>
       </form>
@@ -239,7 +236,7 @@ function RentalEditor({ api, units, initial, inventory, verified, onChange, onCl
       <button className="btn-ghost" type="button" aria-expanded={manageUnits} disabled={busy}
         onClick={() => setManageUnits(current => !current)}>{manageUnits ? 'Hide serial numbers' : 'Manage serial numbers'}</button>
     }>
-      {manageUnits ? <ConnectedInventoryUnits api={units} key={record.id} listingId={record.id} published={record.status === 'published'} disabled={busy} />
+      {manageUnits ? <ConnectedInventoryUnits key={record.id} listingId={record.id} published={record.status === 'published'} disabled={busy} />
         : <p className="mg-muted">Register physical units and review their custody, return, and maintenance history.</p>}
     </Panel>}
     <Panel title="Refundable security deposit">
@@ -276,9 +273,8 @@ function RentalEditor({ api, units, initial, inventory, verified, onChange, onCl
   </div>;
 }
 
-export default function ConnectedRentalListings({ api, units, verified, initiallyNew = false }: {
-  api: ListingApi; units: InventoryApi; verified: boolean; initiallyNew?: boolean;
-}) {
+export default function ConnectedRentalListings({ initiallyNew = false }: { initiallyNew?: boolean }) {
+  const { account } = useBackendAccount();
   const [inventory, setInventory] = useState<RentalListing[] | null>(null);
   const [editor, setEditor] = useState<RentalListing | 'new' | null>(initiallyNew ? 'new' : null);
   const [filter, setFilter] = useState('');
@@ -286,18 +282,19 @@ export default function ConnectedRentalListings({ api, units, verified, initiall
   const [error, setError] = useState('');
   const catalogRequest = useRef<AbortController | null>(null);
   useEffect(() => {
+    if (!connectedRentals) return;
     const controller = new AbortController();
     catalogRequest.current = controller;
     setError('');
-    api.list(controller.signal).then(rows => {
+    connectedRentals.list(controller.signal).then(rows => {
       if (!controller.signal.aborted) setInventory(rows);
     }).catch(issue => { if (!controller.signal.aborted) setError(failure(issue)); });
     return () => controller.abort();
-  }, [api, attempt]);
+  }, [attempt]);
 
   const close = () => { setEditor(null); setAttempt(current => current + 1); };
-  if (editor) return <RentalEditor api={api} units={units} key={editor === 'new' ? 'new' : editor.id}
-    initial={editor === 'new' ? null : editor} inventory={inventory ?? []} verified={verified}
+  if (editor) return <RentalEditor key={editor === 'new' ? 'new' : editor.id}
+    initial={editor === 'new' ? null : editor} inventory={inventory ?? []} verified={Boolean(account?.emailVerified)}
     onClose={close} onChange={listing => {
       catalogRequest.current?.abort();
       setInventory(current => [
