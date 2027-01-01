@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { isRentalApiError } from '../lib/rentalApi';
-import { type makeConnectedRentals, type EquipmentReference, type RentalSpecs } from '../lib/connectedRentals';
+import { ApiError } from '../lib/apiTransport';
+import { connectedRentals, type EquipmentReference, type RentalSpecs } from '../lib/connectedRentals';
 import { equipmentTitleKey, specFields, type SpecKey } from '../lib/equipmentSpecs';
 import { Notice } from './DashboardUI';
 
@@ -9,11 +9,10 @@ const unavailable = {
   ambiguous: 'More than one model matches. Add the manufacturer and try again.',
   withdrawn: 'This reference was withdrawn. Look up the model again or enter the specs manually.',
 } as const;
-const message = (issue: unknown) => isRentalApiError(issue) && issue.status > 0 ? issue.message : 'The equipment lookup is unavailable. Try again.';
+const message = (issue: unknown) => issue instanceof ApiError && issue.status > 0 ? issue.message : 'The equipment lookup is unavailable. Try again.';
 type Review = { result: EquipmentReference; title: string; baseline: RentalSpecs; selected: SpecKey[] };
 
-export default function ConnectedEquipmentReference({ service, title, specs, verified, disabled, onApply }: {
-  service: Pick<ReturnType<typeof makeConnectedRentals>, 'equipment' | 'savedReference'>;
+export default function ConnectedEquipmentReference({ title, specs, verified, disabled, onApply }: {
   title: string; specs: RentalSpecs; verified: boolean; disabled: boolean; onApply: (specs: RentalSpecs) => void;
 }) {
   const [model, setModel] = useState('');
@@ -46,9 +45,10 @@ export default function ConnectedEquipmentReference({ service, title, specs, ver
   }
 
   function lookup() {
+    const service = connectedRentals;
     const query = (model.trim() || title.trim());
     const maker = manufacturer.trim();
-    if (!verified || !query) return;
+    if (!service || !verified || !query) return;
     const input = JSON.stringify([query, maker]);
     const intent = pending.current?.input === input ? pending.current : { input, key: crypto.randomUUID() };
     pending.current = intent;
@@ -62,7 +62,8 @@ export default function ConnectedEquipmentReference({ service, title, specs, ver
   }
 
   function apply() {
-    if (!review || !review.selected.length || !review.result.source) return;
+    const service = connectedRentals;
+    if (!service || !review || !review.selected.length || !review.result.source) return;
     const { result, selected, baseline } = review;
     void run(signal => service.savedReference(result.id, signal), latest => {
       if (latest.match !== 'matched') { setReview({ ...review, result: latest, selected: [] }); return; }

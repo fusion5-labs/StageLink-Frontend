@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { isRentalApiError } from '../lib/rentalApi';
-import { claimStates, refundStates, type makeDepositClaims, type DepositClaim } from '../lib/connectedDepositClaims';
+import { ApiError } from '../lib/apiTransport';
+import { loadBookingPayments } from '../lib/connectedBookingPayments';
+import { claimStates, depositClaims, refundStates, type DepositClaim } from '../lib/connectedDepositClaims';
 import type { Inspection } from '../lib/connectedRentalInspections';
 import { Badge, Notice } from './DashboardUI';
 
 const currency = new Intl.NumberFormat('en-LK', { style: 'currency', currency: 'LKR', currencyDisplay: 'code' });
 export const depositAmount = (minor: number) => currency.format(minor / 100);
-export const claimError = (issue: unknown) => isRentalApiError(issue)
+export const claimError = (issue: unknown) => issue instanceof ApiError
   ? issue.message : 'StageLink could not complete the deposit claim request.';
 
 export function ClaimDetails({ claim }: { claim: DepositClaim }) {
@@ -28,10 +29,7 @@ export function ClaimDetails({ claim }: { claim: DepositClaim }) {
   </div>;
 }
 
-export type ReadPaidDeposit = (bookingId: string, signal: AbortSignal) => Promise<number>;
-
-export default function ConnectedDepositClaim({ api, readPaidDeposit, inspection, provider, verified, cancelled }: {
-  api: ReturnType<typeof makeDepositClaims>; readPaidDeposit: ReadPaidDeposit;
+export default function ConnectedDepositClaim({ inspection, provider, verified, cancelled }: {
   inspection: Inspection; provider: boolean; verified: boolean; cancelled: boolean;
 }) {
   const [claim, setClaim] = useState<DepositClaim | null | undefined>();
@@ -47,6 +45,8 @@ export default function ConnectedDepositClaim({ api, readPaidDeposit, inspection
   const mutation = useRef<AbortController | null>(null);
   useEffect(() => () => mutation.current?.abort(), []);
   useEffect(() => {
+    if (!depositClaims) return;
+    const api = depositClaims;
     const controller = new AbortController();
     setBusy(true);
     setLoadError('');
@@ -55,9 +55,9 @@ export default function ConnectedDepositClaim({ api, readPaidDeposit, inspection
         const result = await api.read(inspection.bookingId, controller.signal);
         if (controller.signal.aborted) return;
         setClaim(result);
-        if (!result && provider && !cancelled) {
-          const amount = await readPaidDeposit(inspection.bookingId, controller.signal);
-          if (!controller.signal.aborted) setPaidDeposit(amount);
+        if (!result && provider && !cancelled && loadBookingPayments) {
+          const orders = await loadBookingPayments(inspection.bookingId, controller.signal);
+          if (!controller.signal.aborted) setPaidDeposit(orders.find(item => item.purpose === 'deposit' && item.status === 'paid')?.amountMinor ?? 0);
         }
       } catch (issue) {
         if (!controller.signal.aborted) setLoadError(claimError(issue));
@@ -67,7 +67,9 @@ export default function ConnectedDepositClaim({ api, readPaidDeposit, inspection
     }
     void load();
     return () => controller.abort();
-  }, [api, readPaidDeposit, inspection.bookingId, provider, cancelled, attempt]);
+  }, [inspection.bookingId, provider, cancelled, attempt]);
+  if (!depositClaims) return null;
+  const api = depositClaims;
   const available = !busy && !loadError && verified;
   const returned = inspection.reports.find(report => report.phase === 'return' && report.decision === 'acknowledged');
   const discrepant = Boolean(returned?.evidence.photoIds.length && (returned.evidence.units.some(
@@ -85,7 +87,7 @@ export default function ConnectedDepositClaim({ api, readPaidDeposit, inspection
     } catch (issue) {
       if (controller.signal.aborted) return;
       setError(claimError(issue));
-      if (isRentalApiError(issue) && (issue.status === 409 || issue.status === 0 || issue.status >= 500)) setAttempt(value => value + 1);
+      if (issue instanceof ApiError && (issue.status === 409 || issue.status === 0 || issue.status >= 500)) setAttempt(value => value + 1);
     } finally {
       mutation.current = null;
       if (!controller.signal.aborted) setBusy(false);
